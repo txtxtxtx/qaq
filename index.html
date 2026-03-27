@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="theme-color" content="#667eea">
+    <meta name="description" content="记录每一天的心情，支持拍照、录音等附件，按周/月/年统计分析">
+    <title>心情记录</title>
+    <!-- PWA manifest：让浏览器识别为可安装的应用 -->
+    <link rel="manifest" href="manifest.json">
+    <!-- iOS Safari 添加到主屏幕时的图标 -->
+    <link rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'><rect width='180' height='180' rx='30' fill='%23667eea'/><text x='90' y='122' font-size='95' text-anchor='middle'>📝</text></svg>">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <!-- 主容器 -->
+    <div id="app">
+        <!-- 顶部标题栏 -->
+        <header class="app-header">
+            <h1 id="header-title">我的心情</h1>
+            <div class="header-actions">
+                <button class="header-btn" id="btn-import" title="导入数据">📤</button>
+                <button class="header-btn" id="btn-export" title="导出数据">📥</button>
+            </div>
+        </header>
+
+        <!-- 页面内容区域 -->
+        <main class="page-container">
+            <!-- 记录页面 -->
+            <section id="page-record" class="page active">
+                <div class="record-card">
+                    <p class="record-prompt">你现在感觉怎么样？</p>
+                    <div class="mood-selector">
+                        <button class="mood-btn" data-mood="great" data-label="超棒">😄</button>
+                        <button class="mood-btn" data-mood="happy" data-label="开心">😊</button>
+                        <button class="mood-btn" data-mood="calm" data-label="平静">😌</button>
+                        <button class="mood-btn" data-mood="meh" data-label="一般">😐</button>
+                        <button class="mood-btn" data-mood="sad" data-label="难过">😢</button>
+                        <button class="mood-btn" data-mood="angry" data-label="生气">😠</button>
+                        <button class="mood-btn" data-mood="anxious" data-label="焦虑">😰</button>
+                    </div>
+                    <p class="mood-label" id="mood-label">请选择心情</p>
+                    <textarea id="mood-note" class="mood-note" placeholder="写点什么吧（可选）..." rows="3"></textarea>
+
+                    <!-- 附件区域 -->
+                    <div class="attach-section">
+                        <p class="attach-title">📎 添加附件</p>
+                        <div class="attach-grid">
+                            <button class="attach-btn" data-action="photo">
+                                <span class="attach-icon">📷</span>
+                                <span class="attach-text">拍照</span>
+                            </button>
+                            <button class="attach-btn" data-action="image">
+                                <span class="attach-icon">🖼️</span>
+                                <span class="attach-text">图片</span>
+                            </button>
+                            <button class="attach-btn" data-action="video-record">
+                                <span class="attach-icon">🎥</span>
+                                <span class="attach-text">录像</span>
+                            </button>
+                            <button class="attach-btn" data-action="video">
+                                <span class="attach-icon">🎬</span>
+                                <span class="attach-text">视频</span>
+                            </button>
+                            <button class="attach-btn" data-action="audio-record">
+                                <span class="attach-icon">🎙️</span>
+                                <span class="attach-text">录音</span>
+                            </button>
+                            <button class="attach-btn" data-action="audio">
+                                <span class="attach-icon">🎵</span>
+                                <span class="attach-text">音频</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- 附件预览列表 -->
+                    <div id="attachments-preview" class="attachments-preview" style="display:none;">
+                        <p class="attach-title">已添加附件</p>
+                        <div id="attachments-list" class="attachments-list"></div>
+                    </div>
+
+                    <!-- 保存按钮 -->
+                    <button id="btn-save" class="btn-save" disabled>记 录</button>
+                </div>
+            </section>
+
+            <!-- 历史页面 -->
+            <section id="page-history" class="page">
+                <div class="history-filter">
+                    <div class="filter-row">
+                        <input type="month" id="filter-month" class="filter-input">
+                        <select id="filter-mood" class="filter-select">
+                            <option value="all">全部心情</option>
+                            <option value="great">😄 超棒</option>
+                            <option value="happy">😊 开心</option>
+                            <option value="calm">😌 平静</option>
+                            <option value="meh">😐 一般</option>
+                            <option value="sad">😢 难过</option>
+                            <option value="angry">😠 生气</option>
+                            <option value="anxious">😰 焦虑</option>
+                        </select>
+                    </div>
+                </div>
+                <div id="history-list" class="history-list">
+                    <div class="empty-state">
+                        <span class="empty-icon">📝</span>
+                        <p>还没有记录</p>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 统计页面 -->
+            <section id="page-stats" class="page">
+                <div class="stats-tabs">
+                    <button class="stats-tab active" data-period="week">本周</button>
+                    <button class="stats-tab" data-period="month">本月</button>
+                    <button class="stats-tab" data-period="year">本年</button>
+                </div>
+                <div id="stats-content" class="stats-content">
+                    <div class="stats-overview" id="stats-overview"></div>
+                    <div class="stats-chart-container">
+                        <canvas id="stats-chart"></canvas>
+                    </div>
+                    <div class="stats-details" id="stats-details"></div>
+                </div>
+            </section>
+        </main>
+
+        <!-- 底部导航栏 -->
+        <nav class="bottom-nav">
+            <button class="nav-btn active" data-page="record">
+                <span class="nav-icon">✏️</span>
+                <span class="nav-label">记录</span>
+            </button>
+            <button class="nav-btn" data-page="history">
+                <span class="nav-icon">📋</span>
+                <span class="nav-label">历史</span>
+            </button>
+            <button class="nav-btn" data-page="stats">
+                <span class="nav-icon">📊</span>
+                <span class="nav-label">统计</span>
+            </button>
+        </nav>
+    </div>
+
+    <!-- 录音弹窗 -->
+    <div id="record-audio-modal" class="modal" style="display:none;">
+        <div class="modal-overlay"></div>
+        <div class="modal-content">
+            <h3>🎙️ 录音</h3>
+            <div class="recorder-controls">
+                <button id="btn-rec-start" class="rec-btn rec-start">⏺ 开始录音</button>
+                <button id="btn-rec-stop" class="rec-btn rec-stop" disabled>⏹ 停止</button>
+            </div>
+            <div class="rec-timer" id="rec-timer">00:00</div>
+            <div class="rec-wave" id="rec-wave">
+                <div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div>
+                <div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div>
+                <div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div>
+                <div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div>
+                <div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div>
+                <div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div>
+            </div>
+            <button id="btn-rec-cancel" class="modal-cancel">取消</button>
+        </div>
+    </div>
+
+    <!-- 查看附件弹窗 -->
+    <div id="view-attachment-modal" class="modal" style="display:none;">
+        <div class="modal-overlay"></div>
+        <div class="modal-content modal-viewer">
+            <button class="modal-close" id="viewer-close">✕</button>
+            <div id="viewer-content" class="viewer-content"></div>
+        </div>
+    </div>
+
+    <!-- 查看记录详情弹窗 -->
+    <div id="detail-modal" class="modal" style="display:none;">
+        <div class="modal-overlay"></div>
+        <div class="modal-content modal-detail">
+            <div class="detail-header">
+                <span id="detail-mood" class="detail-mood"></span>
+                <span id="detail-date" class="detail-date"></span>
+                <button class="modal-close" id="detail-close">✕</button>
+            </div>
+            <p id="detail-note" class="detail-note"></p>
+            <div id="detail-attachments" class="detail-attachments"></div>
+            <button id="btn-delete-record" class="btn-delete">🗑️ 删除记录</button>
+        </div>
+    </div>
+
+    <!-- Toast 提示 -->
+    <div id="toast" class="toast"></div>
+
+    <!-- 隐藏的文件输入 -->
+    <input type="file" id="file-image" accept="image/*" multiple style="display:none;">
+    <input type="file" id="file-video" accept="video/*" multiple style="display:none;">
+    <input type="file" id="file-audio" accept="audio/*" multiple style="display:none;">
+    <input type="file" id="file-camera-image" accept="image/*" capture="environment" style="display:none;">
+    <input type="file" id="file-camera-video" accept="video/*" capture="environment" style="display:none;">
+    <!-- 导入备份文件的隐藏输入 -->
+    <input type="file" id="file-import" accept=".json" style="display:none;">
+
+    <script src="chart.min.js"></script>
+    <script src="app.js"></script>
+</body>
+</html>
