@@ -526,16 +526,112 @@
     }
 
     /**
-     * 关闭附件预览弹窗，并释放 blob URL 避免内存泄漏
+     * 关闭附件预览弹窗，并释放所有 blob URL 避免内存泄漏
+     * 释放逻辑：
+     * 1. 释放 viewer-content 内所有 img/video/audio 的 blob: URL
+     * 2. 清空 viewer-content 的 innerHTML
+     * 3. 清除滑动手势监听
      */
     function closeViewer() {
-        document.getElementById('view-attachment-modal').style.display = 'none';
+        const modal = document.getElementById('view-attachment-modal');
+        modal.style.display = 'none';
         const content = document.getElementById('viewer-content');
-        // 释放弹窗中所有 blob: URL
+        // 释放弹窗中所有 blob: URL（无论来自记录详情还是新记录预览）
         content.querySelectorAll('img, video, audio').forEach(el => {
             if (el.src && el.src.startsWith('blob:')) URL.revokeObjectURL(el.src);
         });
         content.innerHTML = '';
+        // 清除滑动手势监听
+        content.removeEventListener('touchstart', viewerTouchStart);
+        content.removeEventListener('touchmove', viewerTouchMove);
+        content.removeEventListener('touchend', viewerTouchEnd);
+    }
+
+    /**
+     * 在弹窗中预览单个附件（新记录附件，blob 在内存中）
+     * 图片全屏查看，视频/音频带播放控件
+     * 支持滑动手势关闭（向下拖动超过阈值时自动关闭）
+     * @param {object} att - 附件对象 { type, blob, previewUrl }
+     */
+    function previewAttachment(att) {
+        const modal = document.getElementById('view-attachment-modal');
+        const content = document.getElementById('viewer-content');
+        content.innerHTML = '';
+
+        if (att.type === 'image') {
+            const img = document.createElement('img');
+            img.src = att.previewUrl || URL.createObjectURL(att.blob);
+            img.alt = '图片预览';
+            content.appendChild(img);
+        } else if (att.type === 'video') {
+            const video = document.createElement('video');
+            video.src = URL.createObjectURL(att.blob);
+            video.controls = true;
+            video.autoplay = false;
+            video.playsInline = true; // 移动端内联播放（不全屏）
+            content.appendChild(video);
+        } else if (att.type === 'audio') {
+            const audio = document.createElement('audio');
+            audio.src = URL.createObjectURL(att.blob);
+            audio.controls = true;
+            audio.autoplay = false;
+            content.appendChild(audio);
+        }
+
+        modal.style.display = 'flex';
+        // 绑定滑动手势关闭
+        bindViewerSwipe(content, modal);
+    }
+
+    // ================================================================
+    //  附件查看器滑动手势支持
+    // ================================================================
+
+    /** 滑动手势状态 */
+    let viewerTouchState = { startY: 0, currentY: 0, isDragging: false };
+
+    /** 触摸开始 */
+    function viewerTouchStart(e) {
+        viewerTouchState.startY = e.touches[0].clientY;
+        viewerTouchState.currentY = viewerTouchState.startY;
+        viewerTouchState.isDragging = true;
+    }
+
+    /** 触摸移动（图片跟随手指下滑，同时降低透明度） */
+    function viewerTouchMove(e) {
+        if (!viewerTouchState.isDragging) return;
+        viewerTouchState.currentY = e.touches[0].clientY;
+        const deltaY = viewerTouchState.currentY - viewerTouchState.startY;
+        if (deltaY > 0) {
+            // 只处理向下滑动
+            const content = document.getElementById('viewer-content');
+            content.style.transform = `translateY(${deltaY}px)`;
+            content.style.opacity = Math.max(1 - deltaY / 300, 0.3);
+        }
+    }
+
+    /** 触摸结束（下滑超过 150px 则关闭） */
+    function viewerTouchEnd() {
+        if (!viewerTouchState.isDragging) return;
+        viewerTouchState.isDragging = false;
+        const deltaY = viewerTouchState.currentY - viewerTouchState.startY;
+        const content = document.getElementById('viewer-content');
+        content.style.transform = '';
+        content.style.opacity = '';
+        if (deltaY > 150) {
+            closeViewer();
+        }
+    }
+
+    /**
+     * 为附件查看器绑定滑动手势
+     * @param {HTMLElement} content - viewer-content 元素
+     * @param {HTMLElement} modal - 弹窗元素
+     */
+    function bindViewerSwipe(content, modal) {
+        content.addEventListener('touchstart', viewerTouchStart, { passive: true });
+        content.addEventListener('touchmove', viewerTouchMove, { passive: true });
+        content.addEventListener('touchend', viewerTouchEnd);
     }
 
     // ================================================================
@@ -637,11 +733,13 @@
     /**
      * 停止录音（保存录音）
      * 停止后 MediaRecorder 会触发 onstop 事件，在其中完成数据合并和保存
+     * 注意：onstop 是异步的，调用后 active 仍为 true，直到 onstop 回调中才设为 false
      */
     function stopRecording() {
         if (recordingState.mediaRecorder && recordingState.mediaRecorder.state !== 'inactive') {
             recordingState.mediaRecorder.stop();
         }
+        // 清除计时器
         if (recordingState.timer) {
             clearInterval(recordingState.timer);
             recordingState.timer = null;
@@ -653,23 +751,11 @@
 
     /**
      * 取消录音（不保存）
-     * 先标记 cancelled=true，再停止 MediaRecorder
-     * onstop 回调中检测到 cancelled 为 true 时会丢弃录音数据
+     * 关闭弹窗并丢弃已录制的音频数据
      */
     function cancelRecording() {
-        if (recordingState.active) {
-            recordingState.cancelled = true; // 必须在 stop 之前设置，因为 onstop 是同步触发的
-            stopRecording();
-        }
-        closeRecordModal();
-    }
-
-    /**
-     * 关闭录音弹窗
-     * 如果正在录音，等同取消操作
-     */
-    function closeRecordModal() {
         document.getElementById('record-audio-modal').style.display = 'none';
+        // 如果正在录音，标记取消并停止（onstop 中会检查 cancelled 并丢弃数据）
         if (recordingState.active) {
             recordingState.cancelled = true;
             stopRecording();
@@ -678,6 +764,15 @@
         document.getElementById('rec-timer').textContent = '00:00';
         document.getElementById('btn-rec-start').disabled = false;
         document.getElementById('btn-rec-stop').disabled = true;
+    }
+
+    /**
+     * 关闭录音弹窗（点击遮罩层时触发）
+     * 如果正在录音，等同取消操作
+     */
+    function closeRecordModal() {
+        // 直接走取消逻辑（包含弹窗关闭 + 录音停止 + UI 重置）
+        cancelRecording();
     }
 
     /**
@@ -906,14 +1001,25 @@
                     item.innerHTML = `<div class="audio-placeholder">${icon}</div>`;
                 }
 
-                // 点击在查看器中打开
+                // 添加文件名标签（帮助用户区分多个附件）
+                if (fileRec.fileName) {
+                    const nameLabel = document.createElement('div');
+                    nameLabel.className = 'attachment-name-label';
+                    nameLabel.textContent = fileRec.fileName.length > 12
+                        ? fileRec.fileName.slice(0, 12) + '...'
+                        : fileRec.fileName;
+                    nameLabel.title = fileRec.fileName;
+                    item.appendChild(nameLabel);
+                }
+
+                // 点击在查看器中打开（使用统一的 blob URL 管理，确保关闭时释放）
                 item.addEventListener('click', () => {
                     const modal = document.getElementById('view-attachment-modal');
                     const content = document.getElementById('viewer-content');
                     content.innerHTML = '';
 
                     if (fileRec.type === 'image') {
-                        // 图片直接显示 Base64
+                        // 图片直接显示 Base64 DataURL（不需要 blob URL，无泄漏风险）
                         content.innerHTML = `<img src="${fileRec.data}" alt="图片">`;
                     } else if (fileRec.type === 'video') {
                         // 视频需要转为 Blob 才能播放（<video> 标签支持 blob: URL）
@@ -936,6 +1042,8 @@
                     }
 
                     modal.style.display = 'flex';
+                    // 绑定滑动手势关闭
+                    bindViewerSwipe(content, modal);
                 });
 
                 attachContainer.appendChild(item);
@@ -1004,13 +1112,13 @@
             periodLabel = '本年';
         }
 
-        // 过滤出时间范围内的记录
+        // 过滤出时间范围内的记录（用于统计图表和概览数据）
         const filtered = allRecords.filter(r => {
             const d = new Date(r.date);
             return d >= range.start && d <= range.end;
         });
 
-        renderStatsOverview(filtered, periodLabel);
+        renderStatsOverview(filtered, periodLabel, allRecords);
         renderStatsChart(filtered, range, currentStatPeriod);
         renderStatsDetails(filtered);
     }
@@ -1018,10 +1126,11 @@
     /**
      * 渲染统计概览卡片
      * 包含：记录总数、连续打卡天数、最常见心情
-     * @param {object[]} records - 筛选后的记录
+     * @param {object[]} records - 筛选后的记录（用于计算总数和最常心情）
      * @param {string} periodLabel - 时间范围标签（"本周"/"本月"/"本年"）
+     * @param {object[]} allRecords - 全部记录（用于准确计算连续打卡天数）
      */
-    function renderStatsOverview(records, periodLabel) {
+    function renderStatsOverview(records, periodLabel, allRecords) {
         const container = document.getElementById('stats-overview');
         const totalCount = records.length;
 
@@ -1041,12 +1150,10 @@
             }
         });
 
-        // 计算连续打卡天数（从今天往前数，连续有记录的天数）
+        // 计算连续打卡天数（从今天往前数，使用全部记录）
         let streak = 0;
-        if (records.length > 0) {
-            // 注意：这里需要用全部记录来计算连续天数，而不是筛选后的
-            // 但为了简化，暂用筛选后的记录来计算
-            const dateSet = new Set(records.map(r => formatDate(r.date)));
+        if (allRecords && allRecords.length > 0) {
+            const dateSet = new Set(allRecords.map(r => formatDate(r.date)));
             const today = new Date();
             today.setHours(0, 0, 0, 0);
             let checkDate = new Date(today);
@@ -1298,7 +1405,7 @@
 
     /**
      * 从 JSON 文件导入数据
-     * 会覆盖已有的同名 ID 记录（upsert 语义）
+     * 会覆盖已有的同名 ID 记录（upsert 语义），不同 ID 的记录会追加
      * @param {File} file - 用户选择的 JSON 文件
      */
     async function importData(file) {
@@ -1313,6 +1420,23 @@
             }
 
             const { records, files } = data.full;
+
+            // 显示导入预览，让用户确认
+            const recordCount = Array.isArray(records) ? records.length : 0;
+            const fileCount = Array.isArray(files) ? files.length : 0;
+            const exportDate = data.full._meta?.exportDate
+                ? formatDateTime(data.full._meta.exportDate)
+                : '未知';
+
+            const confirmed = confirm(
+                `确认导入以下数据？\n\n` +
+                `📄 导出时间：${exportDate}\n` +
+                `📝 记录数量：${recordCount} 条\n` +
+                `📎 附件数量：${fileCount} 个\n\n` +
+                `说明：相同 ID 的记录会被覆盖，新记录会追加到现有数据中。`
+            );
+            if (!confirmed) return;
+
             let importedRecords = 0;
             let importedFiles = 0;
 
@@ -1457,12 +1581,101 @@
     }
 
     // ================================================================
-    //  十四、应用初始化
+    //  十四、网络状态与离线更新检测
+    // ================================================================
+
+    /**
+     * 初始化网络状态监听
+     * - 监听 online/offline 事件，更新 UI 状态提示
+     * - 监听 Service Worker 的更新消息
+     * - 页面可见时（从后台切回），检查是否有新版本
+     */
+    function initNetworkStatus() {
+        const statusEl = document.getElementById('network-status');
+        if (!statusEl) return;
+
+        /**
+         * 更新网络状态 UI
+         * @param {boolean} online - 是否在线
+         */
+        function updateStatus(online) {
+            if (online) {
+                statusEl.className = 'network-status online';
+                statusEl.textContent = '✅ 已连接';
+                statusEl.onclick = null;
+                // 在线时检查更新
+                checkForUpdates();
+            } else {
+                statusEl.className = 'network-status offline';
+                statusEl.textContent = '📴 离线模式 · 数据已保存';
+                statusEl.onclick = null;
+            }
+        }
+
+        // 监听浏览器在线/离线事件
+        window.addEventListener('online', () => {
+            updateStatus(true);
+            showToast('网络已恢复');
+        });
+        window.addEventListener('offline', () => {
+            updateStatus(false);
+            showToast('已切换到离线模式');
+        });
+
+        // 初始检测（首次加载时）
+        updateStatus(navigator.onLine);
+
+        // 监听 Service Worker 发来的更新消息
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.addEventListener('message', (event) => {
+                const data = event.data;
+                if (data && data.type === 'UPDATE_STATUS') {
+                    if (data.hasUpdate) {
+                        // 有新版本可用
+                        statusEl.className = 'network-status update';
+                        statusEl.textContent = '🔄 发现新版本，点击更新';
+                        statusEl.onclick = () => {
+                            // 通知 Service Worker 跳过等待，立即激活
+                            navigator.serviceWorker.getRegistration().then((reg) => {
+                                if (reg && reg.waiting) {
+                                    reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+                                }
+                                // 直接刷新页面加载新版本
+                                window.location.reload();
+                            });
+                        };
+                    } else if (data.offline) {
+                        updateStatus(false);
+                    }
+                }
+            });
+
+            // 从后台切回前台时，检查是否有更新
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible' && navigator.onLine) {
+                    checkForUpdates();
+                }
+            });
+        }
+    }
+
+    /**
+     * 通知 Service Worker 检查服务器上是否有新版本
+     * Service Worker 会在后台静默对比缓存版本和网络版本
+     */
+    function checkForUpdates() {
+        if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+            navigator.serviceWorker.controller.postMessage({ type: 'CHECK_UPDATE' });
+        }
+    }
+
+    // ================================================================
+    //  十五、应用初始化
     // ================================================================
 
     /**
      * 应用入口函数
-     * 打开数据库 → 绑定事件 → 注册 Service Worker
+     * 打开数据库 → 绑定事件 → 注册 Service Worker → 初始化网络状态
      */
     async function init() {
         // 防止重复初始化（DOMContentLoaded 和 readyState 检查可能触发两次）
@@ -1473,15 +1686,37 @@
             await openDB();
             bindEvents();
 
-            // 注册 Service Worker（实现 PWA 离线缓存和安装提示）
+            // 注册 Service Worker（实现 PWA 离线缓存）
             if ('serviceWorker' in navigator) {
                 try {
-                    await navigator.serviceWorker.register('./sw.js');
+                    const registration = await navigator.serviceWorker.register('./sw.js');
                     console.log('Service Worker 注册成功');
+
+                    // 如果已经有新的 SW 在等待激活，提示用户更新
+                    registration.addEventListener('updatefound', () => {
+                        const newWorker = registration.installing;
+                        newWorker.addEventListener('statechange', () => {
+                            if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+                                // 新版本已安装，但旧的还在控制页面
+                                const statusEl = document.getElementById('network-status');
+                                if (statusEl) {
+                                    statusEl.className = 'network-status update';
+                                    statusEl.textContent = '🔄 发现新版本，点击更新';
+                                    statusEl.onclick = () => {
+                                        newWorker.postMessage({ type: 'SKIP_WAITING' });
+                                        window.location.reload();
+                                    };
+                                }
+                            }
+                        });
+                    });
                 } catch (err) {
                     console.warn('Service Worker 注册失败（不影响核心功能）:', err);
                 }
             }
+
+            // 初始化网络状态检测和更新提示
+            initNetworkStatus();
 
             console.log('心情记录 App 初始化完成');
         } catch (err) {
